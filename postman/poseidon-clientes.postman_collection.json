@@ -1,0 +1,267 @@
+{
+  "info": {
+    "name": "Poseidon - Clientes",
+    "description": "Coleccion de la lambda de clientes. Importar tambien poseidon.postman_environment.json y completar refreshToken (ver README). El ID token se renueva solo. Variables: terceroId (tercero activo que sera cliente) y clienteId (para las peticiones 4 a 6).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{idToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Renueva el ID token automaticamente con el refresh token (Cognito REFRESH_TOKEN_AUTH).",
+          "const exp = Number(pm.environment.get('idTokenExp') || 0);",
+          "const vigente = pm.environment.get('idToken') && Date.now() < exp - 60000;",
+          "if (!vigente) {",
+          "  if (!pm.environment.get('refreshToken')) {",
+          "    console.error('Falta la variable de entorno refreshToken (ver README, seccion Postman).');",
+          "  } else {",
+          "    pm.sendRequest({",
+          "      url: 'https://cognito-idp.' + pm.environment.get('region') + '.amazonaws.com/',",
+          "      method: 'POST',",
+          "      header: {",
+          "        'Content-Type': 'application/x-amz-json-1.1',",
+          "        'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth'",
+          "      },",
+          "      body: { mode: 'raw', raw: JSON.stringify({",
+          "        AuthFlow: 'REFRESH_TOKEN_AUTH',",
+          "        ClientId: pm.environment.get('clientId'),",
+          "        AuthParameters: { REFRESH_TOKEN: pm.environment.get('refreshToken') }",
+          "      }) }",
+          "    }, function (err, res) {",
+          "      if (err || res.code !== 200) {",
+          "        console.error('No se pudo renovar el token:', err || res.text());",
+          "      } else {",
+          "        const r = res.json().AuthenticationResult;",
+          "        pm.environment.set('idToken', r.IdToken);",
+          "        pm.environment.set('idTokenExp', String(Date.now() + r.ExpiresIn * 1000));",
+          "      }",
+          "    });",
+          "  }",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Listar clientes",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/clientes?pageSize=20&pageNumber=1",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "clientes"
+          ],
+          "query": [
+            {
+              "key": "pageSize",
+              "value": "20"
+            },
+            {
+              "key": "pageNumber",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Buscar clientes por nombre o documento",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/clientes?pageSize=20&pageNumber=1&q=perez",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "clientes"
+          ],
+          "query": [
+            {
+              "key": "pageSize",
+              "value": "20"
+            },
+            {
+              "key": "pageNumber",
+              "value": "1"
+            },
+            {
+              "key": "q",
+              "value": "perez"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Crear cliente",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/clientes",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "clientes"
+          ],
+          "query": []
+        },
+        "description": "El tercero debe existir y estar activo; un tercero solo puede tener un cliente. condiciones debe ser un objeto JSON.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"terceroId\": \"{{terceroId}}\",\n  \"condiciones\": {\n    \"plazoPagoDias\": 30,\n    \"notas\": \"Cliente de prueba\"\n  }\n}"
+        }
+      }
+    },
+    {
+      "name": "4. Obtener cliente",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/clientes/{{clienteId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "clientes",
+            "{{clienteId}}"
+          ],
+          "query": []
+        }
+      }
+    },
+    {
+      "name": "5. Editar cliente (reemplaza condiciones completas)",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/clientes/{{clienteId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "clientes",
+            "{{clienteId}}"
+          ],
+          "query": []
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"condiciones\": {\n    \"plazoPagoDias\": 45\n  }\n}"
+        }
+      }
+    },
+    {
+      "name": "6. Desactivar cliente (solo admin)",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "message-uuid",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "request-app-id",
+            "value": "postman"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/clientes/{{clienteId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "clientes",
+            "{{clienteId}}"
+          ],
+          "query": []
+        }
+      }
+    }
+  ]
+}

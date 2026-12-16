@@ -1,0 +1,395 @@
+openapi: 3.0.3
+info:
+  title: Poseidon - API de Clientes
+  version: 1.0.0
+  description: |
+    Contrato de la Lambda `poseidon-clientes-prod` (handler `index.handler`), expuesta en la API HTTP
+    `poseidon-api-prod`. Maestro de **clientes** por empresa (tenant): un cliente es un **tercero** que contrata
+    servicios de transporte (generador de la carga), más sus **condiciones comerciales** (plazo de pago, contacto de
+    facturación, notas), que son un objeto JSON libre. Los viajes y las tarifas se asocian a un cliente.
+
+    **Regla principal.** Un cliente es una *extensión de un tercero activo*: el tercero debe existir y estar
+    **activo**. Cada tercero puede tener **un solo** cliente.
+
+    **Autenticación.** Todas las rutas exigen un **ID token** de Cognito (`Authorization: Bearer <token>`), validado
+    por el autorizador JWT de API Gateway; el token debe traer `sub` y `custom:tenant_id`. La empresa se toma **solo**
+    del token. El usuario debe estar registrado y activo.
+
+    **Autorización por rol:** `consulta` < `despachador` < `admin`. Lectura: consulta o superior. Crear y editar:
+    despachador o superior. Desactivar: admin.
+
+    **Encabezados obligatorios:** `message-uuid` y `request-app-id`. El `POST` exige además `Idempotency-Key`.
+
+    **Formato de respuesta.** Siempre un objeto con `headers`, `messageResponse` y `data` (más `pagination` en el listado) o `errors`.
+  contact:
+    name: Hidrasoft S.A.S. - Equipo de desarrollo
+
+servers:
+  - url: https://5e8cpcgbwl.execute-api.us-east-1.amazonaws.com
+    description: Producción (ambiente RNDC de pruebas)
+
+security:
+  - cognitoIdToken: []
+
+tags:
+  - name: Clientes
+    description: Maestro de clientes
+
+paths:
+  /v1/clientes:
+    get:
+      tags: [Clientes]
+      summary: Listar clientes
+      description: |
+        Lista paginada, del más antiguo al más reciente (por fecha de creación). **Por defecto solo trae clientes
+        activos** (`activo=true`). `pageSize` y `pageNumber` son **obligatorios**. Cada cliente incluye el resumen de su
+        tercero. Rol mínimo: `consulta`.
+      operationId: listarClientes
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+        - name: pageSize
+          in: query
+          required: true
+          description: Registros por página (1 a 200).
+          schema: { type: integer, minimum: 1, maximum: 200, example: 20 }
+        - name: pageNumber
+          in: query
+          required: true
+          description: Número de página, desde 1.
+          schema: { type: integer, minimum: 1, example: 1 }
+        - name: q
+          in: query
+          description: Texto a buscar (contiene, sin distinguir mayúsculas) en el **nombre** o en el **número de documento** del tercero.
+          schema: { type: string, minLength: 1, example: perez }
+        - name: activo
+          in: query
+          description: Filtra por estado. Si se omite, `true`. Acepta `true/false`, `1/0`, `yes/no`, `on/off`.
+          schema: { type: string, example: 'true' }
+      responses:
+        '200':
+          description: Página de clientes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ListaClientes' }
+              example:
+                headers: { httpStatusCode: 200, httpStatusDesc: OK, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '200', responseMessage: Operación exitosa, responseDetails: La solicitud se procesó correctamente. }
+                data:
+                  - id: 3f2b6f0e-6a53-4f3a-9e0b-0f6b1f1d8a11
+                    terceroId: 9c1d2c7e-6b3f-4d57-8a8e-2f3d5a1b7c90
+                    condiciones: { plazoPagoDias: 30 }
+                    activo: true
+                    createdAt: '2026-12-16T14:30:00.000Z'
+                    updatedAt: '2026-12-16T14:30:00.000Z'
+                    tercero: { tipoId: N, numId: '900123456', nombre: Transportes Andina S.A.S., primerApellido: null }
+                pagination: { totalElement: 1, pageSize: 20, pageNumber: 1, hasMoreElements: false }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    post:
+      tags: [Clientes]
+      summary: Crear cliente
+      description: |
+        Convierte un tercero existente y **activo** en cliente, con condiciones comerciales opcionales (por defecto
+        un objeto vacío). Un tercero solo puede tener un cliente. Rol mínimo: `despachador`.
+
+        **Idempotencia.** Reenviar la misma `Idempotency-Key` con el mismo cuerpo devuelve la respuesta original sin
+        crear otro cliente; la misma clave con una solicitud distinta responde 409.
+      operationId: crearCliente
+      parameters:
+        - $ref: '#/components/parameters/MessageUuid'
+        - $ref: '#/components/parameters/RequestAppId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CrearCliente' }
+            example:
+              terceroId: 9c1d2c7e-6b3f-4d57-8a8e-2f3d5a1b7c90
+              condiciones: { plazoPagoDias: 30, contactoFacturacion: facturacion@cliente.com, notas: Entregar factura física }
+      responses:
+        '201':
+          description: Cliente creado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaCliente' }
+        '400':
+          description: |
+            Datos inválidos (`terceroId` ausente o que no es UUID, `condiciones` que no es un objeto, campos no permitidos),
+            tercero **inactivo**, o faltan `Idempotency-Key` / `message-uuid` / `request-app-id`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 400, httpStatusDesc: BAD_REQUEST, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '400', responseMessage: Solicitud incorrecta, responseDetails: Los datos enviados son inválidos o están mal formateados. }
+                errors: [{ errorCode: '400', errorDetail: 'condiciones: Invalid input: expected record, received string' }]
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404':
+          description: El tercero indicado en `terceroId` no existe.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 404, httpStatusDesc: NOT_FOUND, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '404', responseMessage: Recurso no encontrado, responseDetails: El recurso solicitado no existe o no está disponible. }
+                errors: [{ errorCode: '404', errorDetail: Tercero no encontrado }]
+        '409':
+          description: El tercero ya es cliente, o la `Idempotency-Key` ya se usó con una solicitud distinta.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+  /v1/clientes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdCliente'
+      - $ref: '#/components/parameters/MessageUuid'
+      - $ref: '#/components/parameters/RequestAppId'
+    get:
+      tags: [Clientes]
+      summary: Obtener un cliente
+      description: Devuelve el cliente (activo o inactivo) con el resumen de su tercero. Rol mínimo `consulta`.
+      operationId: obtenerCliente
+      responses:
+        '200':
+          description: Cliente encontrado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaCliente' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    put:
+      tags: [Clientes]
+      summary: Editar o reactivar un cliente
+      description: |
+        Edición **parcial**. `condiciones` **reemplaza por completo** el objeto anterior (no se mezcla con él): envíe el
+        objeto completo. Por `PUT` solo se puede reactivar (`activo: true`); para desactivar se usa `DELETE`.
+        No se puede cambiar el tercero del cliente. Rol mínimo `despachador`.
+      operationId: editarCliente
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditarCliente' }
+            example:
+              condiciones: { plazoPagoDias: 45, notas: Nuevo plazo acordado }
+      responses:
+        '200':
+          description: Cliente actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaCliente' }
+        '400':
+          description: Datos inválidos, campos no permitidos (incluye `terceroId`), `condiciones` que no es un objeto, o activo=false (no admitido por PUT).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+    delete:
+      tags: [Clientes]
+      summary: Desactivar un cliente
+      description: |
+        Baja lógica (`activo = false`); no borra el registro. **Solo `admin`.** Se rechaza con 409 si el cliente tiene
+        viajes abiertos.
+      operationId: desactivarCliente
+      responses:
+        '200':
+          description: Cliente desactivado (se devuelve con activo=false).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaCliente' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '409':
+          description: El cliente tiene viajes abiertos.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaError' }
+              example:
+                headers: { httpStatusCode: 409, httpStatusDesc: CONFLICT, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+                messageResponse: { responseCode: '409', responseMessage: Conflicto de recursos, responseDetails: La operación genera un conflicto con el estado actual del recurso. }
+                errors: [{ errorCode: '409', errorDetail: El cliente tiene viajes abiertos }]
+        '500': { $ref: '#/components/responses/ErrorInterno' }
+
+components:
+  securitySchemes:
+    cognitoIdToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: ID token de Cognito (pool `us-east-1_YJdKEkmQ2`) con `sub` y `custom:tenant_id`. No usar access token.
+
+  parameters:
+    MessageUuid:
+      name: message-uuid
+      in: header
+      required: true
+      description: Identificador de la solicitud. Se devuelve en `headers.messageUuid` de la respuesta.
+      schema: { type: string, example: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101 }
+    RequestAppId:
+      name: request-app-id
+      in: header
+      required: true
+      description: Identificador de la aplicación que llama. Se devuelve en `headers.requestAppId`.
+      schema: { type: string, example: poseidon-front }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Clave única por operación (máx. 100 caracteres). Reutilizarla solo para reintentar la misma operación.
+      schema: { type: string, maxLength: 100, example: crear-cliente-001 }
+    IdCliente:
+      name: id
+      in: path
+      required: true
+      description: UUID del cliente. Un id mal formado se responde igual que uno inexistente (404).
+      schema: { type: string, format: uuid }
+
+  schemas:
+    Condiciones:
+      type: object
+      additionalProperties: true
+      description: Condiciones comerciales, objeto JSON libre (por ejemplo plazo de pago, contacto de facturación, notas). Debe ser un objeto, no un texto ni un arreglo.
+      example: { plazoPagoDias: 30 }
+
+    CrearCliente:
+      type: object
+      additionalProperties: false
+      required: [terceroId]
+      properties:
+        terceroId: { type: string, format: uuid, description: Tercero (activo) que será cliente. Un tercero solo puede tener un cliente. }
+        condiciones: { $ref: '#/components/schemas/Condiciones' }
+
+    EditarCliente:
+      type: object
+      additionalProperties: false
+      description: Todos los campos son opcionales. No admite `terceroId`.
+      properties:
+        condiciones: { $ref: '#/components/schemas/Condiciones' }
+        activo:
+          type: boolean
+          enum: [true]
+          description: Solo admite `true` (reactivar). Para desactivar use DELETE.
+
+    TerceroResumen:
+      type: object
+      description: Datos del tercero asociado al cliente.
+      properties:
+        tipoId: { type: string, enum: [C, N, E, P, T], description: 'Tipo de documento (C cédula, N NIT, E extranjería, P pasaporte, T tarjeta de identidad).' }
+        numId: { type: string, example: '900123456' }
+        nombre: { type: string, example: Transportes Andina S.A.S. }
+        primerApellido: { type: string, nullable: true }
+
+    Cliente:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        terceroId: { type: string, format: uuid }
+        condiciones: { $ref: '#/components/schemas/Condiciones' }
+        activo: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        tercero: { $ref: '#/components/schemas/TerceroResumen' }
+
+    EncabezadoRespuesta:
+      type: object
+      properties:
+        httpStatusCode: { type: integer, example: 200 }
+        httpStatusDesc: { type: string, example: OK }
+        messageUuid: { type: string, description: Eco del encabezado `message-uuid`. }
+        requestAppId: { type: string, description: Eco del encabezado `request-app-id`. }
+        requestDatetime: { type: string, format: date-time }
+
+    MensajeRespuesta:
+      type: object
+      properties:
+        responseCode: { type: string, example: '200' }
+        responseMessage: { type: string, example: Operación exitosa }
+        responseDetails: { type: string, example: La solicitud se procesó correctamente. }
+
+    Paginacion:
+      type: object
+      properties:
+        totalElement: { type: integer, description: Total de registros que cumplen el filtro. }
+        pageSize: { type: integer }
+        pageNumber: { type: integer }
+        hasMoreElements: { type: boolean }
+
+    ListaClientes:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Cliente' }
+        pagination: { $ref: '#/components/schemas/Paginacion' }
+
+    RespuestaCliente:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        data: { $ref: '#/components/schemas/Cliente' }
+
+    ErrorItem:
+      type: object
+      properties:
+        errorCode: { type: string, example: '400' }
+        errorDetail: { type: string, description: 'Mensaje legible. En validación incluye el campo, ej. `terceroId: Invalid UUID`; con varios campos inválidos viene un elemento por error.' }
+
+    RespuestaError:
+      type: object
+      properties:
+        headers: { $ref: '#/components/schemas/EncabezadoRespuesta' }
+        messageResponse: { $ref: '#/components/schemas/MensajeRespuesta' }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/ErrorItem' }
+
+  responses:
+    SolicitudInvalida:
+      description: Parámetros inválidos (por ejemplo falta `pageSize`/`pageNumber`) o faltan los encabezados `message-uuid` / `request-app-id`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    NoAutenticado:
+      description: Token ausente, vencido o sin `custom:tenant_id` (API Gateway responde `{"message":"Unauthorized"}` si el JWT es inválido).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    Prohibido:
+      description: El usuario no está registrado o está inactivo, o su rol no alcanza para la operación.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+    NoEncontrado:
+      description: El cliente no existe (o el id está mal formado).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
+          example:
+            headers: { httpStatusCode: 404, httpStatusDesc: NOT_FOUND, messageUuid: 8d36226a-9e4e-4d93-95cb-6d0c26f3e101, requestAppId: poseidon-front, requestDatetime: '2026-12-16T14:50:00.000Z' }
+            messageResponse: { responseCode: '404', responseMessage: Recurso no encontrado, responseDetails: El recurso solicitado no existe o no está disponible. }
+            errors: [{ errorCode: '404', errorDetail: Cliente no encontrado }]
+    ErrorInterno:
+      description: Error inesperado. El detalle no se expone al cliente (revisar CloudWatch con el `messageUuid`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/RespuestaError' }
